@@ -12,6 +12,7 @@ interface CartStore {
   addToCart: (product: Product, quantity: number) => void;
   removeFromCart: (id: string) => void;
   updateQuantity: (id: string, quantity: number) => void;
+  updatePrices: (prices: { product: string; price: number }[]) => void;
   clearCart: () => void;
   totalItems: () => number;
   totalPrice: () => number;
@@ -53,6 +54,17 @@ export const useCartStore = create<CartStore>()(
           ),
         }));
       },
+
+      // The cart remembers prices from when items were added; the server knows today's
+      updatePrices: (prices) =>
+        set((state) => ({
+          items: state.items.map((i) => {
+            const current = prices.find((p) => p.product === i.product._id);
+            return current
+              ? { ...i, product: { ...i.product, price: current.price } }
+              : i;
+          }),
+        })),
 
       clearCart: () => set({ items: [] }),
       totalItems: () => get().items.reduce((sum, i) => sum + i.quantity, 0),

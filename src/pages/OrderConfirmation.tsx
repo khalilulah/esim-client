@@ -2,7 +2,7 @@ import React from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import Navbar from "../components/Navbar";
-import { trackOrder } from "../services/order.service";
+import { trackOrderAndCheckPayment } from "../services/order.service";
 
 const STATUS_STEPS = ["pending", "processing", "shipped", "delivered"] as const;
 
@@ -16,8 +16,15 @@ function OrderConfirmation() {
     isError,
   } = useQuery({
     queryKey: ["order", orderNumber],
-    queryFn: () => trackOrder(orderNumber as string),
+    queryFn: () => trackOrderAndCheckPayment(orderNumber as string),
     enabled: !!orderNumber,
+    staleTime: 0,
+    // Check every 5 seconds until paid, and give up after about 2 minutes
+    refetchInterval: (query) =>
+      query.state.data?.paymentStatus === "pending" &&
+      query.state.dataUpdateCount < 24
+        ? 5000
+        : false,
   });
 
   if (isLoading) {

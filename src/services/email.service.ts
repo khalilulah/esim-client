@@ -20,7 +20,7 @@ interface OrderEmailParams {
 
 export const sendOrderEmails = async (params: OrderEmailParams) => {
   const trackingUrl = `${window.location.origin}/track/${params.orderNumber}`;
-  const adminUrl = "https://your-admin-url.vercel.app/orders";
+  const adminUrl = "https://esim-admin.onrender.com/orders";
 
   // Send to customer
   await emailjs.send(

@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { sendOrderEmails } from "../services/email.service";
 import Navbar from "../components/Navbar";
 import { useCartStore } from "../store/cartStore";
 
 import type { OrderResponse } from "../types";
-import { createOrder } from "../services/order.service";
+import { createOrder, verifyPayment } from "../services/order.service";
+import { clearCheckoutKey, getCheckoutKey } from "../lib/checkoutKey";
 
 const NIGERIAN_STATES = [
   "Abia",
@@ -93,12 +94,13 @@ const emptyForm: FormState = {
 
 function Checkout() {
   const navigate = useNavigate();
-  const { items, totalPrice, clearCart } = useCartStore();
+  const { items, totalPrice, updatePrices, clearCart } = useCartStore();
   const [form, setForm] = useState<FormState>(emptyForm);
   const [errors, setErrors] = useState<Partial<FormState>>({});
   const [createdOrder, setCreatedOrder] = useState<OrderResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const submitting = useRef(false); // blocks a fast double click
 
   const shippingFee = form.state
     ? getShippingFee(form.state)
@@ -123,77 +125,106 @@ function Checkout() {
     return Object.keys(newErrors).length === 0;
   };
 
-  // Step 1 — create order in DB, get back grandTotal and reference
+  // Step 1 — create the order (or get the same one back on a retry)
   const handleCreateOrder = async (): Promise<OrderResponse | null> => {
     if (!validate()) return null;
     setLoading(true);
     setError("");
     try {
-      const payload = {
+      const details = {
         customer: {
-          name: form.name,
-          email: form.email,
-          phone: form.phone,
+          name: form.name.trim(),
+          email: form.email.trim(),
+          phone: form.phone.trim(),
         },
         shippingAddress: {
-          street: form.street,
-          city: form.city,
+          street: form.street.trim(),
+          city: form.city.trim(),
           state: form.state,
         },
         items: items.map(({ product, quantity }) => ({
           product: product._id,
-          name: product.name,
-          price: product.price,
-          image: product.images?.[0] ?? "",
           quantity,
         })),
-        totalPrice: totalPrice(),
       };
 
-      console.log("Sending payload:", JSON.stringify(payload, null, 2)); // add this
-
-      const order = await createOrder(payload);
+      const order = await createOrder({
+        ...details,
+        idempotencyKey: getCheckoutKey(details),
+      });
       setCreatedOrder(order);
       return order;
     } catch (err: unknown) {
-      // Add this to see the actual server error
-      if (err instanceof Error) {
-        console.error("Order error:", err.message);
-      }
-      // axios error has response data
-      const axiosErr = err as { response?: { data?: unknown } };
-      console.error("Server response:", axiosErr.response?.data);
-
-      setError("Failed to create order. Please try again.");
+      const response = (
+        err as { response?: { status?: number; data?: { message?: string } } }
+      ).response;
+      const message = response?.data?.message;
+      setError(
+        message === "Validation failed"
+          ? "Please check your email and phone number, then try again."
+          : message && response?.status !== 500
+            ? message
+            : "Failed to create order. Please try again.",
+      );
       return null;
     } finally {
       setLoading(false);
     }
   };
 
+  const finishOrder = (order: OrderResponse) => {
+    clearCheckoutKey();
+    clearCart();
+    navigate(`/order-confirmation/${order.orderNumber}`);
+  };
+
   const handleSubmit = async () => {
-    let order = createdOrder;
-
-    if (!order) {
-      order = await handleCreateOrder();
+    if (submitting.current) return;
+    submitting.current = true;
+    try {
+      const shownTotal = grandTotal;
+      const order = await handleCreateOrder();
       if (!order) return;
+
+      // Already paid (e.g. the page was refreshed after paying): never charge twice
+      if (order.paymentStatus === "paid") {
+        finishOrder(order);
+        return;
+      }
+
+      // A price changed since it was added to the cart: show the new total first
+      if (order.grandTotal !== shownTotal) {
+        updatePrices(order.items);
+        setError(
+          `Some prices have changed. Your new total is ₦${order.grandTotal.toLocaleString()}. Click Pay Now to continue.`,
+        );
+        return;
+      }
+
+      openPaystack(order);
+    } finally {
+      submitting.current = false;
     }
+  };
 
-    const confirmedOrder = order;
-
+  // Step 2 — take the payment
+  const openPaystack = (order: OrderResponse) => {
     const handler = window.PaystackPop.setup({
       key: import.meta.env.VITE_PAYSTACK_PUBLIC_KEY,
-      email: form.email,
-      amount: confirmedOrder.grandTotal * 100,
+      email: form.email.trim(),
+      amount: Math.round(order.grandTotal * 100),
       currency: "NGN",
-      ref: confirmedOrder.paymentReference,
+      ref: order.paymentReference,
       onClose: () => {
         setError(
           "Payment was not completed. Your order is saved — you can try again.",
         );
       },
       callback: () => {
-        // Use cart items directly — they have all the info needed
+        // Don't rely only on Paystack's message to the server: check now too.
+        // If this fails, the confirmation page checks again.
+        verifyPayment(order.paymentReference).catch(console.error);
+
         const itemsText = items
           .map(
             ({ product, quantity }) =>
@@ -202,19 +233,18 @@ function Checkout() {
           .join("\n");
 
         sendOrderEmails({
-          orderNumber: confirmedOrder.orderNumber,
+          orderNumber: order.orderNumber,
           customerName: form.name,
           customerEmail: form.email,
           customerPhone: form.phone,
           items: itemsText,
-          subtotal: `₦${totalPrice().toLocaleString()}`,
-          shippingFee: `₦${confirmedOrder.shippingFee.toLocaleString()}`,
-          grandTotal: `₦${confirmedOrder.grandTotal.toLocaleString()}`,
+          subtotal: `₦${order.totalPrice.toLocaleString()}`,
+          shippingFee: `₦${order.shippingFee.toLocaleString()}`,
+          grandTotal: `₦${order.grandTotal.toLocaleString()}`,
           deliveryAddress: `${form.street}, ${form.city}, ${form.state}`,
         }).catch(console.error);
 
-        clearCart();
-        navigate(`/order-confirmation/${confirmedOrder.orderNumber}`);
+        finishOrder(order);
       },
     });
 

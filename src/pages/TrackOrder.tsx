@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import Navbar from "../components/Navbar";
-import { trackOrder } from "../services/order.service";
+import { trackOrderAndCheckPayment } from "../services/order.service";
 
 function TrackOrder() {
   const { orderNumber: paramOrderNumber } = useParams<{
@@ -18,15 +18,18 @@ function TrackOrder() {
     isError,
   } = useQuery({
     queryKey: ["order", input],
-    queryFn: () => trackOrder(input),
+    queryFn: () => trackOrderAndCheckPayment(input.trim().toUpperCase()),
     enabled: submitted && !!input,
     retry: false,
+    staleTime: 0, // always show the latest delivery status
 
-    // Poll every 5 seconds if payment is still pending — stops automatically when paid
+    // Check every 10 seconds while payment is pending. Stops when paid, or after
+    // about 5 minutes so a forgotten tab doesn't keep calling the server
     refetchInterval: (query) => {
       const data = query.state.data;
       if (!data) return false;
-      if (data.paymentStatus === "pending") return 5000; // refetch every 5s
+      if (data.paymentStatus === "pending" && query.state.dataUpdateCount < 30)
+        return 10000;
       return false; // stop polling once paid/failed
     },
   });

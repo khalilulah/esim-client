@@ -28,6 +28,7 @@ export interface CartItem {
 }
 
 export interface OrderPayload {
+  idempotencyKey: string;
   customer: {
     name: string;
     email: string;
@@ -38,21 +39,21 @@ export interface OrderPayload {
     city: string;
     state: string;
   };
+  // No prices here: the server reads them from the database
   items: {
     product: string;
-    name: string;
-    price: number;
-    image?: string;
     quantity: number;
   }[];
-  totalPrice: number;
 }
 
 export interface OrderResponse {
   orderId: string;
   orderNumber: string;
+  items: { product: string; price: number }[];
+  totalPrice: number;
   grandTotal: number;
   shippingFee: number;
+  paymentStatus: "pending" | "paid" | "failed";
   paymentReference: string;
 }
 
